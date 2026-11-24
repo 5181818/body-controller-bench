@@ -1,0 +1,31 @@
+# Keil MDK 编译产物
+STM32/BodyCtrl/MDK-ARM/Objects/
+STM32/BodyCtrl/MDK-ARM/Listings/
+STM32/BodyCtrl/MDK-ARM/*.uvguix.*
+STM32/BodyLoader/MDK-ARM/Objects/
+STM32/BodyLoader/MDK-ARM/Listings/
+STM32/BodyLoader/MDK-ARM/*.uvguix.*
+*.axf
+*.crf
+*.d
+*.o
+*.lst
+*.dep
+*.bak
+JLinkLog.txt
+
+# Python 虚拟环境与日志
+pc/.venv/
+pc/logs/
+__pycache__/
+*.pyc
+
+# IDE / 工具
+.vscode/
+.trae/
+*.tmp
+*.lnk
+
+# 日志与抓包残留
+debug.log
+*.trc
