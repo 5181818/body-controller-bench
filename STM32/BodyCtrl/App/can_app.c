@@ -13,6 +13,7 @@
 #include "ota_task.h"
 #include "bsp_uart.h"
 #include "cmsis_os.h"
+#include "health.h"
 
 #include <string.h>
 
@@ -569,6 +570,7 @@ void CAN_App_Task(void *argument)
             }
         }
 
+        Health_Alive(HEALTH_ID_CAN);
         osDelay(10U);
     }
 }

@@ -27,6 +27,7 @@
 #include "sha256.h"
 #include "dtc_mgr.h"
 #include "cmsis_os.h"
+#include "health.h"
 
 #include <string.h>
 
@@ -254,6 +255,9 @@ static uint8_t w25_sha256_range(uint32_t addr, uint32_t len, uint8_t out[32])
         if (BSP_W25Q_Read(addr + done, chunk_buf, chunk) == 0U) { return 0U; }
         sha256_update(&ctx, chunk_buf, chunk);
         done += chunk;
+        /* 同 ota_begin 擦除：长操作在单次迭代内，需同步活跃标志并直喂 */
+        Health_Alive(HEALTH_ID_OTA);
+        Health_Feed();
     }
     sha256_final(&ctx, out);
     return 1U;
@@ -309,6 +313,13 @@ static void ota_begin(const uint8_t *d)
     n_sector = (OTA_META_SIZE + len + BSP_W25_SECTOR_SIZE - 1U) / BSP_W25_SECTOR_SIZE;
     for (i = 0U; i < n_sector; i++)
     {
+        /* 大批量擦除最坏 20s+，远超 IWDG 3s 预算：擦除循环内直喂
+         * （循环推进即进度，i 单调递增，标准长操作喂狗法）。
+         * 同时同步置活跃标志：擦除在 otaTask 单次迭代内完成，主循环
+         * 的 Health_Alive 走不到，HealthTask 会误判 ota 停摆写 BKP 标记
+         * （2026-11-25 实测踩坑） */
+        Health_Feed();
+        Health_Alive(HEALTH_ID_OTA);
         if (BSP_W25Q_SectorErase(OTA_STAGING_ADDR + (i * BSP_W25_SECTOR_SIZE)) == 0U)
         {
             (void)BSP_UART_Printf("[OTA] BEGIN erase FAIL @%u\r\n", (unsigned)i);
@@ -620,6 +631,7 @@ void OTA_App_Task(void *argument)
         }
         /* 100ms 空转：无超时中断逻辑——RECEIVING 停滞无害（Bootloader 对
          * RECEIVING 直接跳 App），PC 端重发 BEGIN 即可重开会话 */
+        Health_Alive(HEALTH_ID_OTA);
     }
 }
 

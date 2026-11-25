@@ -233,6 +233,26 @@ pc\.venv\Scripts\python.exe -m pytest pc/tests -q      # 单元测试 88 项
 - 结论：交付文档齐备，O15 通过；§19 40 条全通过
 - 剩余问题：无
 
+### 阶段 9：看门狗（IWDG + HealthTask，2026-11-25 增补）
+
+交付状态：
+- 已完成：App/health.c/.h（五任务活跃标志 + HealthTask 汇总裁决 + IWDG ~3s 兜底 + BKP0R 复位取证）、OTA 长操作喂狗/置活协同、演示停摆开关 HEALTH_DEMO_STALL
+- 部分完成：无
+- 未完成：无
+
+验收项：
+- [x] 任务假死自动复位恢复（演示 uiTask 停摆 4 轮"stall→标记→咬狗→恢复"完整循环）
+- [x] 正常运行零误复位（4+ 分钟连续运行 + OTA 209KB 全链 0 stall 误报）
+- [x] 复位取证链路（BKP0R 标记 → 重启读出 cause → 清除；RESET 后 J-Link 直读 BKP0R=0）
+
+实际测试：
+- 测试 ID：可选杂项（HealthTask/看门狗销项）
+- 固件版本：0.3.0
+- 操作：演示版烧录 RTT 全程在线抓咬狗循环；正式版连续运行 + OTA 全链复测 + RESET 后 J-Link `mem 0x40002850,4` 直读取证
+- 实测结果：4 轮咬狗循环一致（PC/logs/wd_bkp_demo.log）；正式版 wd_normal_run.log/wd_final_run.log/wd_ota_retest.log
+- 结论：通过
+- 剩余问题：无
+
 ---
 
 ## 4. 数字签名未实现声明

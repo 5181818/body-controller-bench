@@ -38,6 +38,7 @@
 #include "can_app.h"
 #include "ota_task.h"
 #include "bsp_w25q128.h"
+#include "health.h"
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
@@ -116,6 +117,19 @@ const osThreadAttr_t otaTask_attributes = {
 void StartOtaTask(void *argument);
 /* USER CODE END Variables_OtaTask */
 
+/* USER CODE BEGIN Variables_HealthTask */
+/* Definitions for healthTask（健康监控 + IWDG 喂狗裁决）：高优先级保证在
+ * 卡死/抢占场景下仍能运行；标志不全时不喂，看门狗约 3s 复位兜底 */
+osThreadId_t healthTaskHandle;
+const osThreadAttr_t healthTask_attributes = {
+  .name = "healthTask",
+  .stack_size = 1024,
+  .priority = (osPriority_t) osPriorityHigh,
+};
+
+void StartHealthTask(void *argument);
+/* USER CODE END Variables_HealthTask */
+
 /* Private function prototypes -----------------------------------------------*/
 /* USER CODE BEGIN FunctionPrototypes */
 
@@ -164,6 +178,8 @@ void MX_FREERTOS_Init(void) {
   canTaskHandle = osThreadNew(StartCanTask, NULL, &canTask_attributes);
   /* creation of otaTask (CAN OTA 接收：W25Q 暂存 + 元数据 + 启动确认) */
   otaTaskHandle = osThreadNew(StartOtaTask, NULL, &otaTask_attributes);
+  /* creation of healthTask（健康监控 + IWDG 喂狗裁决） */
+  healthTaskHandle = osThreadNew(StartHealthTask, NULL, &healthTask_attributes);
   /* USER CODE END RTOS_THREADS */
 
   /* USER CODE BEGIN RTOS_EVENTS */
@@ -219,6 +235,10 @@ void StartDefaultTask(void *argument)
                   (unsigned)BSP_Key_GetRawLevel(BSP_KEY_DOOR),
                   (unsigned)BSP_Key_GetRawLevel(BSP_KEY_LIGHT),
                   (unsigned)BSP_Key_GetRawLevel(BSP_KEY_FAULT));
+
+  /* IWDG 启动点：所有阻塞初始化（LCD/触摸/W25Q 自检）之后才开狗，
+   * 启动期长操作不受 3s 预算约束；BL 安装阶段 IWDG 未启动不误咬 */
+  Health_IwdgInit();
 
   /* BSP 就绪：放行 UI 任务开始渲染 */
   s_bsp_ready = 1U;
@@ -280,6 +300,8 @@ void StartDefaultTask(void *argument)
       BSP_LED_Toggle(BSP_LED_FAULT);
     }
 
+    Health_Alive(HEALTH_ID_DEFAULT);
+
     osDelay(BSP_KEY_SCAN_PERIOD_MS);
   }
   /* USER CODE END StartDefaultTask */
@@ -317,6 +339,7 @@ void StartUiTask(void *argument)
   for(;;)
   {
     lv_timer_handler();
+    Health_Alive(HEALTH_ID_UI);
     osDelay(5U);
   }
   /* USER CODE END StartUiTask */
@@ -346,6 +369,14 @@ void StartCanTask(void *argument)
 void StartOtaTask(void *argument)
 {
   OTA_App_Task(argument);
+}
+
+/**
+  * @brief  健康监控任务：五任务活跃标志汇总裁决，全齐才喂 IWDG
+  */
+void StartHealthTask(void *argument)
+{
+  Health_Task(argument);
 }
 
 /** @brief BSP 就绪标志查询（otaTask 启动自检等待条件；W25Q 自检完成后为 1） */

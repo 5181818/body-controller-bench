@@ -19,6 +19,7 @@
 #include "bsp_led.h"
 #include "bsp_w25q128.h"
 #include "bsp_uart.h"
+#include "health.h"
 
 #include <string.h>
 
@@ -323,5 +324,6 @@ void Veh_Task(void *argument)
         }
 
         osDelay(VEH_TASK_PERIOD_MS);
+        Health_Alive(HEALTH_ID_BODY);
     }
 }
