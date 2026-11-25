@@ -57,8 +57,8 @@ void CAN_App_Task(void *argument);
 /** @brief 拷贝统计快照 */
 void CAN_App_GetStats(CanStats_t *out);
 
-/** @brief 当前 ECU 运行模式（CAN_PROTO_MODE_xxx，诊断 DID 0xF101 数据源；
- *         当前恒为本地模拟，CAN 受控模式实现后在此联动） */
+/** @brief 当前 ECU 运行模式（CAN_PROTO_MODE_xxx，0x180 byte2 / DID 0xF101 数据源；
+ *         收到过 0x182 且距最近一帧 <5s = CAN 受控 0x02，否则本地模拟 0x01） */
 uint8_t CAN_App_GetRunMode(void);
 
 /** @brief CAN 是否已启动（defaultTask 完成 CAN_App_Init 后为 1；

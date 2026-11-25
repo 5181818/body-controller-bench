@@ -27,7 +27,7 @@
 | --- | --- | --- |
 | b0 | 门掩码 | bit0=FL bit1=FR bit2=RL bit3=RR（1=OPEN） |
 | b1 | 灯掩码 | bit0=转向L bit1=转向R bit2=双闪（1=ON） |
-| b2 | 模式 | 0x01=本地模拟 0x02=CAN 受控 |
+| b2 | 模式 | 0x01=本地模拟 0x02=CAN 受控（收到 0x182 且静默 <5s；**标记模式语义：受控不限制本地 LCD/按键输入**，任务书未规定的决策已定稿 2026-11-25） |
 | b3 | 故障指示 | 0x00/0x01 |
 | b4 | 固件主版本 | 当前 0x00 |
 | b5 | 固件次版本 | 当前 0x03 |
@@ -74,7 +74,7 @@ CLI 命令：`flash-inject <on|off|write|erase|corrupt>`（on=0x03）。W25Q 失
 | 编号 | 名称 | 触发条件 |
 | --- | --- | --- |
 | D0 | SIM_INPUT_FAULT | 故障注入（0x182 type3） |
-| D1 | CAN_COMM_ERROR | 5s 无 0x182 帧静默（仅 CAN 受控模式） |
+| D1 | CAN_COMM_ERROR | 5s 无 0x182 帧静默（仅 CAN 受控模式；非锁存可反复触发，2026-11-25 接线实测） |
 | D2 | CAN_RX_OVERFLOW | RX 队列溢出 |
 | D3 | FLASH_ERROR | OTA 期间 W25Q 写/擦失败（2026-11-24 接线，5s 静默恢复；触发源=OTA BEGIN/DATA/END 的 ERR_W25Q 分支 + O9 注入） |
 | D4 | OTA_IMAGE_ERROR | OTA 镜像校验失败（OTA 实现后生效） |

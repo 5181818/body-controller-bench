@@ -26,7 +26,7 @@ typedef struct
 static const DtcRule_t s_rules[DTC_ID_NUM] = {
     /* confirm, recover, latch, wired */
     { DTC_SIM_CONFIRM_CYCLES, DTC_SIM_RECOVER_CYCLES, 0U, 1U },  /* D0 SIM_INPUT */
-    { 1U, 1U, 1U, 0U },                                          /* D1 CAN_COMM（预留） */
+    { 1U, 1U, 0U, 1U },                                          /* D1 CAN_COMM（受控模式 5s 无 0x182 静默触发，收到帧恢复，非锁存） */
     { 1U, 1U, 0U, 1U },                                          /* D2 CAN_RX_OVF */
     { 1U, 1U, 1U, 1U },                                          /* D3 FLASH_ERR（OTA 期间 W25Q 写/擦失败，5s 静默恢复） */
     { 1U, 1U, 1U, 0U },                                          /* D4 OTA_IMAGE（预留） */
@@ -40,6 +40,8 @@ static uint32_t s_last_ovf_tick = 0U;        /* 最近一次溢出时刻 */
 static volatile uint8_t s_flash_flag = 0U;   /* W25Q 失败标志（任意上下文置位），Update 消费 */
 static uint8_t  s_flash_ever = 0U;           /* 上电后是否发生过 Flash 失败（防上电竞窗误触发） */
 static uint32_t s_last_flash_tick = 0U;      /* 最近一次 Flash 失败时刻 */
+static volatile uint8_t s_cancomm_flag = 0U; /* D1 条件输入：受控模式静默>=5s 置 1，
+                                              * 收到 0x182 置 0（canTask 评估，任意上下文写） */
 
 /* ---------------- 内部辅助 ---------------- */
 
@@ -81,6 +83,11 @@ static uint8_t condition_active(DtcId_t id, uint8_t fault_inject, uint32_t now)
         }
         return ((now - s_last_flash_tick) < DTC_FLASH_RECOVER_MS) ? 1U : 0U;
 
+    case DTC_ID_CAN_COMM:
+        /* 条件由 canTask 评估后经 Dtc_NotifyCanComm 送入（受控模式 5s 静默）：
+         * 从未收到 0x182 时调用方恒传 0，上电竞窗天然规避 */
+        return (s_cancomm_flag != 0U) ? 1U : 0U;
+
     default:
         return 0U;              /* 预留 DTC：条件未接线，恒不触发 */
     }
@@ -97,6 +104,7 @@ void Dtc_Init(void)
     s_flash_flag      = 0U;
     s_flash_ever      = 0U;
     s_last_flash_tick = 0U;
+    s_cancomm_flag    = 0U;
 }
 
 void Dtc_Update(uint8_t fault_inject, uint32_t now)
@@ -196,6 +204,11 @@ void Dtc_NotifyRxOverflow(void)
 void Dtc_NotifyFlashError(void)
 {
     s_flash_flag = 1U;
+}
+
+void Dtc_NotifyCanComm(uint8_t cond)
+{
+    s_cancomm_flag = cond;
 }
 
 int Dtc_Clear(uint8_t id)

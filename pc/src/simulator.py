@@ -7,11 +7,14 @@
         * 故障注入 type3 → D0 状态机（模拟去抖：连续 3 个更新周期确认）
         * 清 DTC type4：只清有记录的 DTC——已恢复→已清除，活动→拒绝（ack5），
           从未触发保持未触发（与 UDS 0x14 语义一致）
-    - 收到任意 CAN 控制帧后 mode 置 0x02（CAN 受控）
+    - 收到任意 CAN 控制帧后 mode 置 0x02（CAN 受控）；静默 >=5s 回退 0x01
+      （受控态需"曾收到过 0x182"，上电未受控恒 0x01）
+    - D1 CAN_COMM_ERROR 镜像接线：受控模式下 5s 无 0x182 静默 -> ACTIVE，
+      收到新 0x182 -> 1 周期恢复确认转 RECOVERED（非锁存，可反复触发）
     - 收到清除请求后确认 DTC 掩码清空
 
 模拟简化项（与实机差异，如实标注）：
-    - D1/D3/D4 未接线，恒 NONE
+    - D3/D4 未接线，恒 NONE
     - D0 去抖按更新周期计（实机 100ms 任务节拍）
 """
 
@@ -75,6 +78,9 @@ from can_protocol import (
 STATUS_PERIOD_MS = 500
 DTC_PERIOD_MS = 500
 
+# CAN 受控模式静默回退阈值（ms，镜像 can_app.c CAN_CTRL_TIMEOUT_MS）
+CTRL_SILENT_TIMEOUT_MS = 5000
+
 # 0x14 清除响应延迟（ms，模拟实机 Veh_Submit 队列裁决异步回执 ~10-20ms）
 DIAG_CLEAR_DELAY_MS = 20
 
@@ -116,6 +122,12 @@ class SimEcu:
         self._d0_counter = 0  # 去抖/恢复确认计数
         self._d0_occurrences = 0  # 累计触发次数（清除归零）
         self._d0_ever_recorded = False  # 上电以来是否有过记录（清除语义判定）
+        # CAN 受控态（镜像 can_app.c：曾收到 0x182 + 静默 <5s 才算受控）
+        self._last_ctrl_ms: Optional[int] = None  # 最近一帧 0x182 时刻（None=从未收到）
+        # D1 状态机（confirm=1/recover=1 周期，非锁存，镜像 dtc_mgr D1 规则）
+        self._d1_state = _D_NONE
+        self._d1_counter = 0
+        self._d1_occurrences = 0
         # 发送节拍
         self._status_roll = 0
         self._dtc_roll = 0
@@ -148,6 +160,7 @@ class SimEcu:
             self._now = now_ms
         self._rx_ctrl += 1
         req_type, index, value, _seq = data
+        self._last_ctrl_ms = self._now  # 受控态刷新（镜像 can_app.c s_last_ctrl_tick）
         self.mode = MODE_CAN_CTRL  # 收到 PC 控制帧即置 CAN 受控
         if req_type == 0:  # 门
             if not 0 <= index <= 3:
@@ -182,13 +195,17 @@ class SimEcu:
         return 0
 
     def _clear_dtc(self) -> int:
-        # 镜像实机规则：存在活动 DTC → 整体拒绝
-        if self._d0_state in (_D_ACTIVE, _D_PENDING, _D_PEND_RECOV):
+        # 镜像实机规则：存在活动 DTC（任一，含 D1）→ 整体拒绝
+        if self._d0_state in (_D_ACTIVE, _D_PENDING, _D_PEND_RECOV) or \
+                self._d1_state in (_D_ACTIVE, _D_PENDING, _D_PEND_RECOV):
             return ACK_REJECT_ACTIVE
         # 只清有记录的：已恢复 → 已清除（次数归零）；从未触发保持未触发
         if self._d0_state == _D_RECOVERED:
             self._d0_state = _D_CLEARED
+        if self._d1_state == _D_RECOVERED:
+            self._d1_state = _D_CLEARED
         self._d0_occurrences = 0
+        self._d1_occurrences = 0
         return ACK_OK
 
     # ---- 周期节拍 ----
@@ -197,7 +214,9 @@ class SimEcu:
         """推进时间：D0 状态机去抖 + 产出到期帧（含到期诊断响应）。"""
         self._now = now_ms
         frames: List[CanFrame] = []
+        self._update_ctrl_mode(now_ms)
         self._update_d0()
+        self._update_d1(now_ms)
         # 到期诊断响应（0x14 异步回执等）
         if self._pending_diag:
             due_now = [p for p in self._pending_diag if now_ms >= p[0]]
@@ -389,24 +408,26 @@ class SimEcu:
             self._queue_diag_rsp(bytes((SID_NEGATIVE, SID_RDTCI, NRC_BAD_LENGTH)), 0)
             return
         sub = payload[1]
-        if sub == 0x01:  # 有记录 DTC 数量（含已清除）
+        if sub == 0x01:  # 有记录 DTC 数量（含已清除，D0/D1 已接线）
             if len(payload) != 2:
                 self._queue_diag_rsp(bytes((SID_NEGATIVE, SID_RDTCI, NRC_BAD_LENGTH)), 0)
                 return
-            cnt = 1 if self._d0_state != _D_NONE else 0
+            cnt = sum(1 for s in (self._d0_state, self._d1_state) if s != _D_NONE)
             self._queue_diag_rsp(bytes((SID_RDTCI_POS, sub, cnt)), 0)
         elif sub == 0x02:  # 查询单个 DTC
             if len(payload) != 3:
                 self._queue_diag_rsp(bytes((SID_NEGATIVE, SID_RDTCI, NRC_BAD_LENGTH)), 0)
                 return
             dtc_id = payload[2]
-            if dtc_id >= 5:  # 模拟仅 D0 接线，D1/D3/D4 恒 NONE 仍可查询
+            if dtc_id >= 5:  # 模拟 D0/D1 已接线，D3/D4 恒 NONE 仍可查询
                 self._queue_diag_rsp(
                     bytes((SID_NEGATIVE, SID_RDTCI, NRC_REQUEST_OUT_OF_RANGE)), 0
                 )
                 return
-            occ = self._d0_occurrences if dtc_id == 0 else 0
-            state = self._d0_state if dtc_id == 0 else _D_NONE
+            states = {0: self._d0_state, 1: self._d1_state}
+            occs = {0: self._d0_occurrences, 1: self._d1_occurrences}
+            state = states.get(dtc_id, _D_NONE)
+            occ = occs.get(dtc_id, 0)
             self._queue_diag_rsp(bytes((SID_RDTCI_POS, sub, dtc_id, state, occ)), 0)
         else:
             self._queue_diag_rsp(bytes((SID_NEGATIVE, SID_RDTCI, NRC_SUBFUNC_UNSUPPORTED)), 0)
@@ -421,17 +442,32 @@ class SimEcu:
                 bytes((SID_NEGATIVE, SID_CDTCI, NRC_REQUEST_OUT_OF_RANGE)), 0
             )
             return
-        # 镜像实机：0x14 经 vehicle_sm 队列异步裁决，响应延迟发出
-        if self._d0_state in (_D_ACTIVE, _D_PENDING, _D_PEND_RECOV):
+        # 镜像实机 Dtc_Clear(id)：目标 id（或 ALL 的任一成员）活动/待确认/待恢复
+        # → 拒绝（NRC 0x22）；0x14 经 vehicle_sm 队列异步裁决，响应延迟发出
+        if dtc_id == DTC_CLEAR_ALL:
+            reject = (self._d0_state in (_D_ACTIVE, _D_PENDING, _D_PEND_RECOV)
+                      or self._d1_state in (_D_ACTIVE, _D_PENDING, _D_PEND_RECOV))
+        elif dtc_id == 0:
+            reject = self._d0_state in (_D_ACTIVE, _D_PENDING, _D_PEND_RECOV)
+        elif dtc_id == 1:
+            reject = self._d1_state in (_D_ACTIVE, _D_PENDING, _D_PEND_RECOV)
+        else:
+            reject = False  # D2/D3/D4 模拟未接线，恒无记录
+        if reject:
             self._queue_diag_rsp(
                 bytes((SID_NEGATIVE, SID_CDTCI, NRC_CONDITIONS_NOT_CORRECT)),
                 DIAG_CLEAR_DELAY_MS,
             )
             return
         # 只清有记录的：已恢复→已清除（次数归零）；无匹配记录仍肯定响应
-        if self._d0_state == _D_RECOVERED:
+        if dtc_id in (DTC_CLEAR_ALL, 0) and self._d0_state == _D_RECOVERED:
             self._d0_state = _D_CLEARED
-        self._d0_occurrences = 0
+        if dtc_id in (DTC_CLEAR_ALL, 1) and self._d1_state == _D_RECOVERED:
+            self._d1_state = _D_CLEARED
+        if dtc_id in (DTC_CLEAR_ALL, 0):
+            self._d0_occurrences = 0
+        if dtc_id in (DTC_CLEAR_ALL, 1):
+            self._d1_occurrences = 0
         self._queue_diag_rsp(bytes((SID_CDTCI_POS,)), DIAG_CLEAR_DELAY_MS)
 
     def _queue_diag_rsp(self, payload: bytes, delay_ms: int) -> None:
@@ -467,6 +503,40 @@ class SimEcu:
         if did == DID_HEALTH:
             return bytes((0x01 if self._active_mask() else 0x00,))
         return None
+
+    def _update_ctrl_mode(self, now_ms: int) -> None:
+        """受控模式裁决（镜像 can_app.c 主循环）：静默 >=5s 回退本地模式。"""
+        if (self._last_ctrl_ms is not None
+                and (now_ms - self._last_ctrl_ms) >= CTRL_SILENT_TIMEOUT_MS):
+            self.mode = MODE_LOCAL_SIM
+
+    def _update_d1(self, now_ms: int) -> None:
+        """D1 CAN_COMM_ERROR（镜像 dtc_mgr D1 规则：confirm=1/recover=1 周期，
+        非锁存）。条件 = 曾受控且静默 >=5s（仅受控模式生效，从未受控不触发）。"""
+        cond = (self._last_ctrl_ms is not None
+                and (now_ms - self._last_ctrl_ms) >= CTRL_SILENT_TIMEOUT_MS)
+        if cond:
+            if self._d1_state in (_D_NONE, _D_CLEARED):
+                self._d1_state = _D_ACTIVE  # confirm=1 立即活动
+                self._d1_occurrences += 1
+            elif self._d1_state == _D_PENDING:
+                self._d1_counter += 1
+                if self._d1_counter >= 1:
+                    self._d1_state = _D_ACTIVE
+                    self._d1_occurrences += 1
+            elif self._d1_state == _D_RECOVERED:
+                self._d1_state = _D_PENDING  # 非锁存：重新进待确认
+                self._d1_counter = 0
+            elif self._d1_state == _D_PEND_RECOV:
+                self._d1_state = _D_ACTIVE  # 恢复期内条件复现，回活动
+        else:
+            if self._d1_state == _D_ACTIVE:
+                self._d1_state = _D_PEND_RECOV
+                self._d1_counter = 0
+            elif self._d1_state == _D_PEND_RECOV:
+                self._d1_counter += 1
+                if self._d1_counter >= 1:
+                    self._d1_state = _D_RECOVERED
 
     def _update_d0(self) -> None:
         if self.fault_input:
@@ -510,10 +580,12 @@ class SimEcu:
         return CanFrame(CAN_ID_STATUS, data, source="SIM")
 
     def _build_dtc(self) -> CanFrame:
+        recovered = ((0x01 if self._d0_state == _D_RECOVERED else 0x00)
+                     | (0x02 if self._d1_state == _D_RECOVERED else 0x00))
         data = bytes(
             (
                 self._active_mask(),
-                0x01 if self._d0_state == _D_RECOVERED else 0x00,
+                recovered,
                 self._d0_occurrences,
                 0,  # D2 溢出次数（模拟未接线）
                 0,
@@ -528,6 +600,9 @@ class SimEcu:
 
     def _active_mask(self) -> int:
         # ECU 侧活动掩码含待确认/待恢复（与 0x181 b0 口径一致）
+        mask = 0
         if self._d0_state in (_D_PENDING, _D_ACTIVE, _D_PEND_RECOV):
-            return 0x01
-        return 0x00
+            mask |= 0x01
+        if self._d1_state in (_D_PENDING, _D_ACTIVE, _D_PEND_RECOV):
+            mask |= 0x02
+        return mask

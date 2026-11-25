@@ -189,6 +189,10 @@ def test_e2e_dtc_clear_full_flow():
             backend.poll_frames(_t.monotonic_ns() // 1_000_000)
             _t.sleep(step_ms / 1000.0)
 
+    # 先同步时钟域（sim 构造时 now=0，与真实单调时钟不同域；受控模式静默
+    # 计时依赖 0x182 时刻与 tick 同域，先 tick 一次再发首帧控制）
+    run_sim_ms(50)
+
     # 故障注入 → 去抖 3 个更新周期 → ACTIVE
     assert backend.send_ctrl_req(3, 0, 1) == 1
     run_sim_ms(200)

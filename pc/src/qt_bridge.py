@@ -512,5 +512,6 @@ def create_default_bridge(use_pcan: bool = False) -> QtBridge:
 
         backend: CanBackend = PcanBackend()  # 失败抛 PcanBackendError
         return QtBridge(backend, source="HW")
-    sim = SimEcu()
+    # 受控模式静默计时依赖时钟域一致：SimEcu 以单调时钟初始化（与 _poll 的 now 同域）
+    sim = SimEcu(now_ms=time.monotonic_ns() // 1_000_000)
     return QtBridge(SimEcuBackend(sim))

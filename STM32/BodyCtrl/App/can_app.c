@@ -22,6 +22,14 @@ static osMessageQueueId_t s_rx_queue = NULL;   /* CAN_RxHeaderTypeDef+data 的�
 static CanStats_t s_stats;
 static uint8_t    s_started = 0U;
 
+/* ---------------- CAN 受控模式（0x180 byte2 / DID 0xF101）----------------
+ * 收到任意合法 0x182 控制帧即进入受控态并刷新时刻；静默 >=5s 回退本地模拟。
+ * 从未收到 0x182 恒为本地模式（协议规定 D1 仅受控模式生效，上电不误报）。
+ * 仅 canTask 上下文读写（RX 消费/周期发送/GetRunMode 调用方均在 canTask） */
+#define CAN_CTRL_TIMEOUT_MS   5000U
+static volatile uint8_t  s_ctrl_ever = 0U;        /* 上电后是否收到过 0x182 */
+static volatile uint32_t s_last_ctrl_tick = 0U;   /* 最近一帧 0x182 时刻 */
+
 /* RX 队列元素：头 + 8 字节数据 */
 typedef struct
 {
@@ -129,7 +137,7 @@ static uint8_t can_send_status(void)
                              (st.door[2] ? 0x04U : 0U) | (st.door[3] ? 0x08U : 0U));
     f.light_mask = (uint8_t)((st.turn[0] ? 0x01U : 0U) | (st.turn[1] ? 0x02U : 0U) |
                              (st.hazard ? 0x04U : 0U));
-    f.mode     = CAN_PROTO_MODE_LOCAL_SIM;
+    f.mode     = CAN_App_GetRunMode();
     f.fault    = st.fault;
     f.fw_major = CAN_PROTO_FW_MAJOR;
     f.fw_minor = CAN_PROTO_FW_MINOR;
@@ -477,6 +485,9 @@ void CAN_App_Task(void *argument)
                      * 由 can_ack_poll 发 0x182 DLC=4 回帧。byte3 回显请求自带 seq
                      * （PC 端按自身序号匹配，板内全局 s_seq 不可回显）。 */
                     can_ack_pend_add(vseq, req.type, req.index, req.seq);
+                    /* 受控态刷新：合法 0x182（含回执外的任意 type）即视为 PC 在线 */
+                    s_ctrl_ever = 1U;
+                    s_last_ctrl_tick = osKernelGetTickCount();
                 }
                 else
                 {
@@ -531,6 +542,30 @@ void CAN_App_Task(void *argument)
 
         /* 周期发送 0x180 状态 + 0x181 DTC 统计 */
         uint32_t now = osKernelGetTickCount();
+
+        /* 受控模式裁决 + D1 CAN_COMM_ERROR 条件评估（协议：仅受控模式生效） */
+        {
+            uint8_t ctrl = ((s_ctrl_ever != 0U) &&
+                            ((now - s_last_ctrl_tick) < CAN_CTRL_TIMEOUT_MS)) ? 1U : 0U;
+            static uint8_t s_ctrl_prev = 0U;    /* 上电未受控，首个循环不打印 */
+
+            if (ctrl != s_ctrl_prev)
+            {
+                if (ctrl != 0U)
+                {
+                    BSP_UART_Printf("[CAN] mode -> CAN_CTRL(0x02) (0x182 active)\r\n");
+                }
+                else
+                {
+                    BSP_UART_Printf("[CAN] mode -> LOCAL_SIM(0x01) (0x182 silent >=5s, D1 set)\r\n");
+                }
+                s_ctrl_prev = ctrl;
+            }
+            /* D1 条件：曾受控且当前静默 >=5s；收到新 0x182 后条件消失，
+             * 经 100ms 恢复确认转已恢复（非锁存，可反复触发） */
+            Dtc_NotifyCanComm((uint8_t)((s_ctrl_ever != 0U) && (ctrl == 0U)));
+        }
+
         can_ack_poll();
         if ((now - last_tx) >= CAN_STATUS_PERIOD_MS)
         {
@@ -587,8 +622,13 @@ void CAN_App_GetStats(CanStats_t *out)
 
 uint8_t CAN_App_GetRunMode(void)
 {
-    /* CAN 受控模式（收到 PC 控制帧置位 0x02）尚未实现，
-     * 当前恒为本地模拟——与 0x180 byte2 口径一致 */
+    /* 收到过 0x182 且距最近一帧 <5s = CAN 受控；否则本地模拟
+     * （与 0x180 byte2 / DID 0xF101 口径一致） */
+    if ((s_ctrl_ever != 0U) &&
+        ((osKernelGetTickCount() - s_last_ctrl_tick) < CAN_CTRL_TIMEOUT_MS))
+    {
+        return CAN_PROTO_MODE_CAN_CTRL;
+    }
     return CAN_PROTO_MODE_LOCAL_SIM;
 }
 

@@ -6,7 +6,8 @@
   * DTC 表与规则（写死于此，与文档同步）：
   *   ID  名称              触发条件                确认阈值   恢复条件        锁存  允许清除
   *   D0  SIM_INPUT_FAULT   故障注入标志 ON         3 周期     标志 OFF 3 周期  否    恢复后允许
-  *   D1  CAN_COMM_ERROR    预留（物理总线阶段接线） -          -               是    恢复后允许
+  *   D1  CAN_COMM_ERROR    CAN 受控模式 5s 无      1 周期     收到 0x182 帧    否    恢复后允许
+  *                         0x182 帧静默
   *   D2  CAN_RX_OVERFLOW   RX 队列丢弃 1 次        1 次       5s 无溢出       否    恢复后允许
   *   D3  FLASH_ERROR       OTA 期间 W25Q 写/擦失败  1 次       5s 无失败       是    恢复后允许
   *   D4  OTA_IMAGE_ERROR   预留                    -          -               是    恢复后允许
@@ -17,7 +18,8 @@
   *   -> CLEARED(已清除，仅经清除请求到达，occur_cnt 归零)
   *
   * 锁存语义：latch=1 的 DTC 进入 RECOVERED 后，重新触发被抑制，必须先清除
-  * 才允许再次触发（当前 3 个预留 DTC 均为锁存型，已接线 DTC 均为非锁存）。
+  * 才允许再次触发（预留 DTC D4 为锁存型；已接线 DTC 均为非锁存——D1 为
+  * 间歇性通信故障，语义同 D2/D3 允许反复触发）。
   *
   * 清除规则（任务书 §9/§10）：仅 NONE / RECOVERED / CLEARED 状态允许清除；
   * ACTIVE / PENDING / PENDING_RECOVER 状态清除请求被拒绝（返回 -1，调用方
@@ -90,6 +92,12 @@ void Dtc_NotifyRxOverflow(void);
  *         由 Dtc_Update 消费并启动 5s 静默恢复计时，语义同 D2；
  *         O9 注入路径：OTA BEGIN/DATA/END 的 W25Q 失败分支调用） */
 void Dtc_NotifyFlashError(void);
+
+/** @brief D1 CAN_COMM_ERROR 条件输入（任意上下文安全，仅置易失标志）。
+ *         条件由 canTask 评估：受控模式（曾收到 0x182）且静默 >=5s 置 1，
+ *         收到新 0x182 帧置 0——Dtc_Update 按去抖/恢复规则消费。
+ *         从未收到 0x182 时调用方恒传 0（D1 仅受控模式生效，协议规定）。 */
+void Dtc_NotifyCanComm(uint8_t cond);
 
 /** @brief 清除请求（仅 bodyTask 上下文调用，经 VEH_REQ_DTC_CLEAR 裁决）
  *  @param id DTC_ID_xxx 或 0xFF=全部（整体成功或整体拒绝）
