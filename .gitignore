@@ -26,6 +26,20 @@ __pycache__/
 *.tmp
 *.lnk
 
+# Keil 构建输出目录与自动生成配置
+STM32/BodyCtrl/MDK-ARM/BodyCtrl/
+STM32/BodyLoader/MDK-ARM/BodyLoader/
+STM32/BodyCtrl/MDK-ARM/DebugConfig/
+STM32/BodyCtrl/MDK-ARM/RTE/
+STM32/BodyCtrl/MDK-ARM/EventRecorderStub.scvd
+STM32/BodyCtrl/MDK-ARM/JLinkSettings.ini
+*.uvprojx.bak*
+build_cli.log
+
+# 验证输出与测试截图
+pc/verify_out/
+.screenshots/
+
 # 日志与抓包残留
 debug.log
 *.trc
